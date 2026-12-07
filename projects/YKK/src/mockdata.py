@@ -37,7 +37,12 @@ def make_daily(start: str = "2022-01-01", end: str = "2026-11-30") -> pd.DataFra
                         for m, day in zip(d.month, d.day)])
 
     growth = 1.0 + 0.05 * (d.year.to_numpy() - 2022)
-    temp_effect = np.clip(1 - ((temp - 22) / 20.0) ** 2, 0.15, 1.0)
+    # The parabola has to be wide enough that winter does not sit on the floor:
+    # at /20 with a 0.15 floor, 85% of December was pinned to the same value and
+    # every winter day looked identical. /28 puts December near 0.43 of summer,
+    # which is roughly the real Ddareungi seasonal ratio, and keeps day-to-day
+    # weather variation visible inside a winter fortnight.
+    temp_effect = np.clip(1 - ((temp - 22) / 28.0) ** 2, 0.25, 1.0)
     rain_effect = 1.0 / (1.0 + 0.09 * precip)
     base = (60_000 * growth * WEEKDAY_FACTOR[d.dayofweek.to_numpy()]
             * temp_effect * rain_effect * np.where(holiday == 1, 0.9, 1.0))
