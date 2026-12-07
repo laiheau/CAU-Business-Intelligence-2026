@@ -72,8 +72,8 @@ exist yet, `config.daily_path()` / `config.forecast_path()` fall back to
 | # | Command | Role | Reads | Writes | Status |
 | --- | --- | --- | --- | --- | --- |
 | 0 | `.venv/bin/python -m src.mockdata` | — | — | `data/mock/daily.csv`, `data/mock/forecast.csv` | works |
-| 1 | `.venv/bin/python -m src.data` | A | Seoul Open Data Plaza | `data/raw/`, `data/processed/daily_raw.csv` | not yet (A1, A2) |
-| 2 | `.venv/bin/python -m src.features` | A | `daily_raw.csv`, Open-Meteo | `data/processed/daily.csv` | not yet (A3, A4) |
+| 1 | `.venv/bin/python -m src.data` | A | Seoul Open Data Plaza | `data/raw/`, `data/processed/daily_raw.csv` | works; downloads 9.4 GB the first time (about 15 min), then `--no-download` reuses it |
+| 2 | `.venv/bin/python -m src.features` | A | `daily_raw.csv`, Open-Meteo | `data/processed/daily.csv` | works |
 | 3 | `.venv/bin/python -m src.model` | B | `daily.csv` (or mock) | `data/processed/forecast.csv` | done on branch `v1`, not on `main` yet |
 | 4 | `.venv/bin/python -m src.evaluate` | B | `daily.csv` (or mock) | `reports/metrics.csv` | done on branch `v1`, not on `main` yet |
 | 5 | `.venv/bin/python -m src.figures` | C | `daily.csv`, `metrics.csv` | `reports/figures/*.png` | works; figure 2 needs step 4 first |
@@ -82,6 +82,36 @@ exist yet, `config.daily_path()` / `config.forecast_path()` fall back to
 Steps 1 and 2 need network access. A step marked "not yet" stops with
 `NotImplementedError` and the issue number; the steps after it still run on the
 mock data.
+
+### Getting the real data
+
+The data are not in the repository: everyone downloads them from source. Two
+commands, from `projects/YKK/`, with the environment above installed:
+
+```bash
+.venv/bin/python -m src.data        # rentals: ~15 min, 9.4 GB on disk
+.venv/bin/python -m src.features    # weather + holidays: a few seconds
+```
+
+What they do:
+
+- `src.data` reads the file list on the Seoul Open Data Plaza page of dataset
+  [OA-15246](https://data.seoul.go.kr/dataList/OA-15246/F/1/datasetView.do)
+  and downloads the 54 monthly files (January 2022 to June 2026) into
+  `data/raw/rentals/`. No account or API key is needed. If it is interrupted,
+  run it again: files already complete are skipped. It then sums them into
+  `data/processed/daily_raw.csv`. To rebuild from files already downloaded,
+  add `--no-download`.
+- `src.features` fetches the daily weather for Seoul from the Open-Meteo
+  archive (no key needed; cached in `data/raw/weather.csv`), adds weekday,
+  month and the Korean holiday flag, and writes `data/processed/daily.csv`.
+
+You need about 10 GB free and network access to `data.seoul.go.kr`,
+`datafile.seoul.go.kr` and `archive-api.open-meteo.com` (plus
+`api.open-meteo.com` for the 14-day forecast in step 3). The last line of each
+command should read `1642 days, 2022-01-01 to 2026-06-30` and
+`1642 days -> .../data/processed/daily.csv`; anything else means a download
+went wrong. Once `daily.csv` exists, steps 3 to 6 use it automatically.
 
 **Today, the shortest path to something on screen:**
 
@@ -102,14 +132,34 @@ on mock data, and rerun steps 3 to 5 once `daily.csv` exists.
 
 | Source | What we take | Licence |
 | --- | --- | --- |
-| Seoul Open Data Plaza — Ddareungi daily usage | rentals by day, 2022–Jun 2026 | KOGL type 1 |
+| Seoul Open Data Plaza — Ddareungi daily usage ([OA-15246](https://data.seoul.go.kr/dataList/OA-15246/F/1/datasetView.do)) | rentals by day, 2022-01-01 to 2026-06-30 | KOGL type 1 |
 | Seoul Open Data Plaza — station list | station position, for H4 | to confirm |
-| Open-Meteo | daily weather since 1940, 16-day forecast | CC BY 4.0, non-commercial |
+| Open-Meteo archive and forecast | daily weather for Seoul, same period, plus the next 14 days | CC BY 4.0, non-commercial |
+| [`holidays`](https://pypi.org/project/holidays/) Python package | Korean public holidays, lunar and substitute ones included | MIT |
+
+What we actually got (A5):
+
+- **Rentals.** 54 monthly CSV files, one per month from January 2022 to June
+  2026, 9.4 GB in all. Each row is one station × day × pass type × gender ×
+  age group. We keep the date, the pass type, the age group and the rental
+  count (`대여일자`, `대여구분코드`, `연령대(코드)`, `이용건수`), and drop the
+  station, gender, calories, CO₂, distance and duration columns. Summed by
+  day: **1,642 days, no missing date, no duplicate**, 185.0 M rentals,
+  113 k a day on average (min 482, max 211 k).
+- **Known quirks.** The files are CP949-encoded with `\N` for missing values.
+  The headers change over the years (`연령대코드` vs `연령대`, a leading space
+  in `이용건수`) and the pass-type labels were renamed in mid-2022
+  (`정기` → `정기권`, …); `src/data.py` maps every variant.
+- **Outliers kept, not removed.** 2022-08-09 has 482 rentals: the record
+  Seoul flood, when service was suspended. Six other days fall under 10 k,
+  every one of them with 12 to 91 mm of rain. They are real demand and stay in the data.
+- **Weather.** Open-Meteo returns 1,642 days for the same period with no gap.
+  Wind is requested in m/s to match `CONTRACTS.md`. The grid point nearest to
+  the configured Seoul coordinates is 37.57 N, 126.96 E.
+- **Holidays.** 87 of the 1,642 days are public holidays.
 
 `data/` is git-ignored and nothing is redistributed here; every reader
-re-downloads from source. Aggregated data only — no rider is identifiable. If
-the Seoul download stays blocked, plan B is the UCI hourly bike dataset
-aggregated to days, and this table says so.
+re-downloads from source. Aggregated data only — no rider is identifiable.
 
 ## Feedback reflection
 
