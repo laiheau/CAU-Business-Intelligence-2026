@@ -52,8 +52,60 @@ def errors_by_condition(test: pd.DataFrame, y_pred) -> pd.DataFrame:
     raise NotImplementedError("B10")
 
 
+def h1_table(daily: pd.DataFrame) -> pd.DataFrame:
+    """MAE of both baselines and both weather models on the held-out last year.
+
+    Returns the long format role C puts in the report:
+    hypothesis, model, metric, value.
+    """
+    from src import baselines, model
+
+    train, test = time_split(daily)
+    test_dates = pd.DatetimeIndex(test["date"])
+    y_true = test["rentals"].to_numpy(dtype=float)
+
+    predictions = {
+        "b1_same_weekday_month": baselines.b1_same_weekday_month(train, test_dates),
+        "b2_same_day_last_week": baselines.b2_same_day_last_week(train, test_dates),
+        "ridge": model.predict(model.fit_ridge(train), test),
+        "boosting": model.predict(model.fit_boosting(train), test),
+    }
+
+    rows = [{"hypothesis": "H1", "model": name, "metric": "mae",
+             "value": round(mae(y_true, pred), 1)}
+            for name, pred in predictions.items()]
+    rows += [
+        {"hypothesis": "H1", "model": "-", "metric": "n_train_days", "value": len(train)},
+        {"hypothesis": "H1", "model": "-", "metric": "n_test_days", "value": len(test)},
+        {"hypothesis": "H1", "model": "-", "metric": "test_starts",
+         "value": str(test["date"].min().date())},
+    ]
+    return pd.DataFrame(rows)
+
+
 def main() -> None:
-    raise NotImplementedError("B7")
+    from src import model
+
+    daily = model.load_daily()
+    if config.daily_path().parent == config.MOCK:
+        print("WARNING: reading SYNTHETIC data - these numbers are not results.")
+
+    table = h1_table(daily)
+    config.REPORTS.mkdir(parents=True, exist_ok=True)
+    table.to_csv(config.REPORTS / "metrics.csv", index=False)
+
+    # "value" is object dtype because the table also carries a date string.
+    scores = table[table["metric"] == "mae"].set_index("model")["value"].astype(float)
+    print(scores.to_string())
+
+    best_baseline = min(scores["b1_same_weekday_month"], scores["b2_same_day_last_week"])
+    best_model = min(scores["ridge"], scores["boosting"])
+    verdict = ("weather BEATS both baselines" if best_model < best_baseline
+               else "weather does NOT beat the baselines")
+    print(f"\nH1: {verdict} "
+          f"(best weather MAE {best_model:.1f} vs best baseline {best_baseline:.1f}, "
+          f"{100 * (best_baseline - best_model) / best_baseline:+.1f}%)")
+    print(f"-> {config.REPORTS / 'metrics.csv'}")
 
 
 if __name__ == "__main__":
