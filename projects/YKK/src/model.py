@@ -65,20 +65,33 @@ def predict(fitted, frame: pd.DataFrame) -> np.ndarray:
     return np.asarray(fitted.predict(frame[FEATURES]), dtype=float)
 
 
-def interval(residuals, yhat) -> tuple[np.ndarray, np.ndarray]:
-    """80% prediction interval from validation residual quantiles.
+def interval(ratios, yhat) -> tuple[np.ndarray, np.ndarray]:
+    """80% prediction interval from validation residual quantiles, on the ratio
+    scale: `ratios` are y_true / y_pred on data the model did not train on.
 
-    residuals are y_true - y_pred measured on data the model did not train on.
-    Simplest honest option; role C displays the bounds, B9 measures whether
-    they really cover 80%.
+    Measured as counts instead, the band is one fixed width for every day. The
+    model misses by more on busy days, so a year's errors give a band around
+    13k rentals wide and lopsided upward - which is a reasonable share of a
+    58k summer day but nearly as large as a 16k December day, implying demand
+    might double in midwinter. As a ratio the band scales with the day.
+
+    Role C displays the bounds; B9 measures whether they really cover 80%.
     """
-    low, high = np.quantile(np.asarray(residuals, dtype=float), [0.10, 0.90])
+    low, high = np.quantile(np.asarray(ratios, dtype=float), [0.10, 0.90])
     yhat = np.asarray(yhat, dtype=float)
-    return yhat + low, yhat + high
+    return yhat * low, yhat * high
 
 
 def flag_days(yhat, typical: float) -> tuple[np.ndarray, np.ndarray]:
-    """Return (index, flag) using config.MAINTAIN_BELOW / REINFORCE_ABOVE."""
+    """Return (index, flag) using config.MAINTAIN_BELOW / REINFORCE_ABOVE.
+
+    `typical` is the mean of the last config.TYPICAL_WINDOW days, as
+    CONTRACTS.md specifies, so the index is measured against the year and not
+    against the forecast window. A whole winter fortnight can therefore come
+    back MAINTAIN, and a whole summer one REINFORCE. Kept deliberately: the
+    index is a KPI, not an instruction, and the planner decides the action. A
+    holiday or a storm can still move a single day against its season.
+    """
     index = np.round(100.0 * np.asarray(yhat, dtype=float) / typical).astype(int)
     flag = np.where(index < config.MAINTAIN_BELOW, "MAINTAIN",
                     np.where(index > config.REINFORCE_ABOVE, "REINFORCE", "NORMAL"))
@@ -136,12 +149,13 @@ def main() -> None:
     print("test-year MAE: " + ", ".join(f"{n} {scored[n][0]:.0f}" for n in scored)
           + f"  -> using {chosen}")
 
-    residuals = test["rentals"].to_numpy(dtype=float) - scored[chosen][1]
+    held_out = np.clip(scored[chosen][1], 1.0, None)
+    ratios = test["rentals"].to_numpy(dtype=float) / held_out
     fitted = candidates[chosen](daily)
 
     ahead = future_weather(daily)
     yhat = predict(fitted, ahead)
-    low, high = interval(residuals, yhat)
+    low, high = interval(ratios, yhat)
     typical = float(daily["rentals"].tail(config.TYPICAL_WINDOW).mean())
     index, flag = flag_days(yhat, typical)
 
