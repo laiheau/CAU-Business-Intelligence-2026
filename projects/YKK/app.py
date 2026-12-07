@@ -15,7 +15,7 @@ from src import config
 
 COLOUR = {
     "MAINTAIN": ("#1b4a6b", "#8ecbf0"),    # quiet - send maintenance
-    "NORMAL": ("#2a2a2a", "#cfcfcf"),
+    "NORMAL": ("#f1f1f1", "#555555"),      # muted, so flagged days stand out
     "REINFORCE": ("#6b2b1b", "#f0a68e"),   # busy - add rebalancing
 }
 LABEL = {"MAINTAIN": "MAINTAIN", "NORMAL": "", "REINFORCE": "REINFORCE"}
@@ -26,7 +26,26 @@ st.set_page_config(page_title="Seoul bike - 14-day plan", layout="wide")
 @st.cache_data
 def load() -> tuple[pd.DataFrame, bool]:
     path = config.forecast_path()
-    return pd.read_csv(path, parse_dates=["date"]), path.parent == config.MOCK
+    # Synthetic if either input is: B's model writes data/processed/forecast.csv
+    # even when it was trained on data/mock/daily.csv.
+    return pd.read_csv(path, parse_dates=["date"]), config.using_mock()
+
+
+def contract_problems(df: pd.DataFrame) -> list[str]:
+    """Check forecast.csv against CONTRACTS.md. Reads only; never recomputes."""
+    problems = []
+    if list(df.columns) != config.FORECAST_COLUMNS:
+        problems.append(f"columns are {list(df.columns)}, "
+                        f"expected {config.FORECAST_COLUMNS}")
+        return problems
+    if len(df) != config.HORIZON_DAYS:
+        problems.append(f"{len(df)} rows, expected {config.HORIZON_DAYS}")
+    unknown = set(df["flag"]) - set(config.FLAGS)
+    if unknown:
+        problems.append(f"unknown flag values {sorted(unknown)}")
+    if not df["date"].is_monotonic_increasing:
+        problems.append("dates are not sorted")
+    return problems
 
 
 forecast, is_mock = load()
@@ -36,8 +55,30 @@ st.caption("Index: 100 = a typical day over the last 365 days. "
            "The tool ranks days; the planner decides.")
 
 if is_mock:
-    st.error("SYNTHETIC DATA - these are not real predictions. "
-             "Role B has not produced data/processed/forecast.csv yet.", icon="!")
+    source = ("the forecast itself is mock data"
+              if config.forecast_path().parent == config.MOCK
+              else "the model was trained on mock data/mock/daily.csv")
+    st.error("SYNTHETIC DATA - these are not real predictions: "
+             f"{source}. Do not use them in the report, slides or video.",
+             icon=":material/warning:")
+
+problems = contract_problems(forecast)
+if problems:
+    st.error("forecast.csv breaks the contract in CONTRACTS.md: "
+             + "; ".join(problems), icon=":material/error:")
+    st.stop()
+
+st.markdown(
+    " &nbsp; ".join(
+        f'<span style="background:{COLOUR[f][0]};color:{COLOUR[f][1]};'
+        f'border-radius:4px;padding:2px 8px;font-size:13px">{f}</span> {meaning}'
+        for f, meaning in [
+            ("MAINTAIN", f"quiet (index < {config.MAINTAIN_BELOW}): send maintenance"),
+            ("NORMAL", "usual crews"),
+            ("REINFORCE", f"busy (index > {config.REINFORCE_ABOVE}): add rebalancing"),
+        ]),
+    unsafe_allow_html=True,
+)
 
 
 def cell(row: pd.Series) -> None:
@@ -47,7 +88,7 @@ def cell(row: pd.Series) -> None:
              padding:10px;text-align:center;min-height:118px">
           <div style="font-size:12px;opacity:.75">{row['date']:%a %d %b}</div>
           <div style="font-size:30px;font-weight:600;line-height:1.3">{row['index']}</div>
-          <div style="font-size:11px;opacity:.75">{row['lo80']:,}-{row['hi80']:,}</div>
+          <div style="font-size:11px;opacity:.75">80%: {row['lo80']:,}–{row['hi80']:,}</div>
           <div style="font-size:11px;font-weight:600;margin-top:4px">{LABEL[row['flag']]}</div>
         </div>""",
         unsafe_allow_html=True,
@@ -70,7 +111,9 @@ with right:
     st.subheader("Flagged days")
     flagged = forecast[forecast["flag"] != "NORMAL"]
     st.dataframe(flagged[["date", "index", "flag"]], hide_index=True,
-                 use_container_width=True)
+                 width="stretch",
+                 column_config={"date": st.column_config.DateColumn(
+                     format="ddd DD MMM")})
     st.caption(f"MAINTAIN below index {config.MAINTAIN_BELOW}, "
                f"REINFORCE above {config.REINFORCE_ABOVE}.")
 
