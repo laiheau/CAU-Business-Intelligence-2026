@@ -98,21 +98,42 @@ def flag_days(yhat, typical: float) -> tuple[np.ndarray, np.ndarray]:
     return index, flag
 
 
-def future_weather(daily: pd.DataFrame, days: int = config.HORIZON_DAYS) -> pd.DataFrame:
+def horizon(days: int = config.HORIZON_DAYS, today: str | None = None) -> pd.DatetimeIndex:
+    """The planner's window: `days` days starting today, Seoul time.
+
+    Not the days after the last row of daily.csv: Seoul publishes rentals
+    about five months late, so those days are already past. The model needs
+    no recent rentals to predict - only weather and calendar - so the gap
+    between the end of the history and today does not stop it.
+    """
+    start = (pd.Timestamp(today) if today is not None
+             else pd.Timestamp.now(tz=config.TZ).normalize().tz_localize(None))
+    return pd.date_range(start, periods=days, freq="D")
+
+
+def future_weather(daily: pd.DataFrame, days: int = config.HORIZON_DAYS,
+                   today: str | None = None) -> pd.DataFrame:
     """Weather for the next `days`, with the calendar columns filled in.
 
     Uses role A's Open-Meteo forecast once A3 lands. Until then it falls back to
     climatology: the mean of the same calendar day in previous years. The
     fallback is a stand-in, not a forecast, and it says so.
     """
+    dates = horizon(days, today)
     last = daily["date"].max()
-    dates = pd.date_range(last + pd.Timedelta(days=1), periods=days, freq="D")
+    if dates[0] - last > pd.Timedelta(days=1):
+        print(f"history ends {last.date()}, forecasting from {dates[0].date()}"
+              f" ({(dates[0] - last).days - 1} days unseen)")
 
     try:
         from src import features
         weather = features.fetch_weather_forecast(days)
         weather["date"] = pd.to_datetime(weather["date"])
         weather = weather[weather["date"].isin(dates)]
+        if len(weather) != days:
+            raise RuntimeError(
+                f"Open-Meteo returned {len(weather)} of the {days} days"
+                f" {dates[0].date()} to {dates[-1].date()}")
         source = "Open-Meteo forecast"
     except NotImplementedError:
         day_of_year = daily["date"].dt.dayofyear
@@ -126,7 +147,11 @@ def future_weather(daily: pd.DataFrame, days: int = config.HORIZON_DAYS) -> pd.D
     weather = weather.reset_index(drop=True)
     weather["weekday"] = pd.DatetimeIndex(weather["date"]).weekday
     weather["month"] = pd.DatetimeIndex(weather["date"]).month
-    weather["is_holiday"] = 0
+    try:
+        from src import features
+        weather["is_holiday"] = features.is_holiday(weather["date"]).to_numpy()
+    except NotImplementedError:
+        weather["is_holiday"] = 0   # until A4 lands
     print(f"future weather: {source}")
     return weather
 
