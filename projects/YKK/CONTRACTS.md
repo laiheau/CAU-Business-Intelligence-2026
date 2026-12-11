@@ -43,3 +43,32 @@ Role C reads `index` and `flag` only. It never recomputes them.
 ## 3. `reports/metrics.csv` — role B produces, role C puts in the report
 
 Free-form long format: `hypothesis,model,metric,value`. Not frozen.
+
+## 4. Role A's files for H3 and H4 — role A produces, role B consumes
+
+Not frozen: only B12 (H3, H4) reads them. Both add up to `daily.csv` day by
+day, except 2025-02-28, whose source file was truncated (see the README, "Data
+quality"): its total is patched in `daily.csv` but its splits are partial.
+
+`data/processed/rentals_by_group.csv` (`python -m src.data`), for H3. One row
+per date × pass type × age group, complete grid (0 when no rental).
+
+| column | type | meaning |
+| --- | --- | --- |
+| `date` | `YYYY-MM-DD` | the day |
+| `pass_type` | str | `season_pass`, `day_pass`, `day_pass_guest`, `other` |
+| `age_group` | str | `under_20`, `20s`, `30s`, `40s`, `50s`, `60s`, `70_plus`, `unknown` |
+| `rentals` | int | rentals of that group that day |
+
+`data/processed/rentals_by_district.csv` (`python -m src.stations`), for H4.
+One row per date × district, complete grid.
+
+| column | type | meaning |
+| --- | --- | --- |
+| `date` | `YYYY-MM-DD` | the day |
+| `district` | str | one of Seoul's 25 districts in English (`Mapo`, `Gangnam`, …), or `unmapped` |
+| `rentals` | int | rentals from that district's stations that day |
+
+`data/processed/stations.csv` (`python -m src.stations`): one row per station
+seen in the rental files — `station_id`, `station_name`, `district`, `lat`,
+`lon`, `first_day`, `last_day`, `rentals`.
